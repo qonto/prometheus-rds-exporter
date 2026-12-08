@@ -295,7 +295,7 @@ func (r *RDSFetcher) getPendingMaintenances(ctx context.Context) (map[string]str
 
 	inputMaintenance := &aws_rds.DescribePendingMaintenanceActionsInput{}
 
-	maintenances, err := r.client.DescribePendingMaintenanceActions(context.TODO(), inputMaintenance)
+	maintenances, err := r.client.DescribePendingMaintenanceActions(ctx, inputMaintenance)
 	if err != nil {
 		span.SetStatus(codes.Error, "failed to get maintenances")
 		span.RecordError(err)
@@ -345,7 +345,7 @@ func (r *RDSFetcher) getClusters(ctx context.Context, filters []aws_rds_types.Fi
 
 		r.statistics.RdsAPICall++
 
-		output, err := paginatorCluster.NextPage(context.TODO())
+		output, err := paginatorCluster.NextPage(ctx)
 		if err != nil {
 			span.SetStatus(codes.Error, "can't describe RDS clusters")
 			span.RecordError(err)
@@ -452,7 +452,7 @@ func (r *RDSFetcher) GetInstancesMetrics() (Metrics, error) {
 
 		r.statistics.RdsAPICall++
 
-		output, err := paginator.NextPage(context.TODO())
+		output, err := paginator.NextPage(ctx)
 		if err != nil {
 			span.SetStatus(codes.Error, "can't get RDS instances")
 			span.RecordError(err)
@@ -764,7 +764,7 @@ func (r *RDSFetcher) getLogFilesSize(ctx context.Context, dbidentifier string) (
 
 	r.statistics.RdsAPICall++
 
-	result, err := r.client.DescribeDBLogFiles(context.TODO(), input)
+	result, err := r.client.DescribeDBLogFiles(ctx, input)
 	if err != nil {
 		span.SetStatus(codes.Error, "can't describe db logs files")
 		span.RecordError(err)

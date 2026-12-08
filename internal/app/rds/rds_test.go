@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	aws_rds "github.com/aws/aws-sdk-go-v2/service/rds"
 	aws_rds_types "github.com/aws/aws-sdk-go-v2/service/rds/types"
 	"github.com/qonto/prometheus-rds-exporter/internal/app/rds"
 	mock "github.com/qonto/prometheus-rds-exporter/internal/app/rds/mock"
@@ -508,4 +509,53 @@ func TestGetMetricsCapacityReservation(t *testing.T) {
 	require.NoError(t, err, "GetInstancesMetrics must succeed")
 	assert.Equal(t, "dbcr-abc123example", metrics.Instances[*reservedInstance.DBInstanceIdentifier].CapacityReservationID, "Capacity reservation mismatch")
 	assert.Empty(t, metrics.Instances[*onDemandInstance.DBInstanceIdentifier].CapacityReservationID, "Instance without capacity reservation")
+}
+
+// contextCapturingRDSClient wraps the mock RDSClient to capture the context passed to API calls
+type contextCapturingRDSClient struct {
+	*mock.RDSClient
+	lastContext context.Context
+}
+
+func (c *contextCapturingRDSClient) DescribeDBLogFiles(ctx context.Context, input *aws_rds.DescribeDBLogFilesInput, opts ...func(*aws_rds.Options)) (*aws_rds.DescribeDBLogFilesOutput, error) {
+	c.lastContext = ctx
+	return c.RDSClient.DescribeDBLogFiles(ctx, input, opts...)
+}
+
+func (c *contextCapturingRDSClient) DescribePendingMaintenanceActions(ctx context.Context, input *aws_rds.DescribePendingMaintenanceActionsInput, opts ...func(*aws_rds.Options)) (*aws_rds.DescribePendingMaintenanceActionsOutput, error) {
+	c.lastContext = ctx
+	return c.RDSClient.DescribePendingMaintenanceActions(ctx, input, opts...)
+}
+
+// TestContextPropagation verifies that the context passed to GetInstancesMetrics
+// is properly propagated to the underlying AWS API calls (not context.TODO()).
+// This test will fail until the fix is applied.
+func TestContextPropagation(t *testing.T) {
+	rdsInstance := mock.NewRdsInstance()
+	rdsInstance.Engine = aws.String("mysql")
+
+	// Create a context with a deadline - this simulates Prometheus's 30s scrape timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Use our capturing client to track what context is passed to AWS calls
+	capturingClient := &contextCapturingRDSClient{
+		RDSClient: mock.NewRDSClient().WithDBInstances(*rdsInstance),
+	}
+
+	configuration := rds.Configuration{CollectLogsSize: true}
+	fetcher := rds.NewFetcher(ctx, capturingClient, nil, slog.Logger{}, configuration)
+	_, err := fetcher.GetInstancesMetrics()
+
+	require.NoError(t, err, "GetInstancesMetrics must succeed")
+
+	// Verify the context passed to DescribeDBLogFiles is our context with deadline,
+	// not context.TODO()
+	require.NotNil(t, capturingClient.lastContext, "Context should have been captured")
+	assert.NotEqual(t, context.TODO(), capturingClient.lastContext, "Context passed to AWS call should not be context.TODO()")
+
+	// Verify the deadline is preserved
+	deadline, ok := capturingClient.lastContext.Deadline()
+	assert.True(t, ok, "Captured context should have a deadline")
+	assert.True(t, deadline.Sub(time.Now()) > 0, "Deadline should be in the future")
 }
