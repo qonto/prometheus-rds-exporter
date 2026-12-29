@@ -101,10 +101,10 @@ func TestGP2StorageType(t *testing.T) {
 	assert.Equal(t, converter.MegaBytesToBytes(int64(128)), metrics.Instances[*rdsInstanceWithSmallDisk.DBInstanceIdentifier].StorageThroughput, "Minimum is 128 MiB/s")
 
 	assert.Equal(t, int64(1200), metrics.Instances[*rdsInstanceWithMediumDisk.DBInstanceIdentifier].MaxIops, "Should be 3 * disk size")
-	assert.Equal(t, converter.MegaBytesToBytes(int64(250)), metrics.Instances[*rdsInstanceWithMediumDisk.DBInstanceIdentifier].StorageThroughput, "Max 250 MiB/s")
+	assert.Equal(t, converter.MegaBytesToBytes(int64(512)), metrics.Instances[*rdsInstanceWithMediumDisk.DBInstanceIdentifier].StorageThroughput, "Striped on 4 volumes of 128 MiB/s")
 
-	assert.Equal(t, int64(16000), metrics.Instances[*rdsInstanceWithLargeDisk.DBInstanceIdentifier].MaxIops, "Should be limited to 16K")
-	assert.Equal(t, converter.MegaBytesToBytes(int64(250)), metrics.Instances[*rdsInstanceWithLargeDisk.DBInstanceIdentifier].StorageThroughput, "Large volume are limited to 250 MiB/s")
+	assert.Equal(t, int64(60000), metrics.Instances[*rdsInstanceWithLargeDisk.DBInstanceIdentifier].MaxIops, "Should be 3 * disk size")
+	assert.Equal(t, converter.MegaBytesToBytes(int64(1000)), metrics.Instances[*rdsInstanceWithLargeDisk.DBInstanceIdentifier].StorageThroughput, "Striped on 4 volumes of 250 MiB/s")
 }
 
 func TestGP3StorageType(t *testing.T) {
@@ -188,6 +188,89 @@ func TestIO2StorageType(t *testing.T) {
 	assert.Equal(t, converter.MegaBytesToBytes(int64(1024)), metrics.Instances[*rdsInstanceWithMediumIOPS.DBInstanceIdentifier].StorageThroughput, "500 MiB/s for more than 2K IOPS")
 	assert.Equal(t, converter.MegaBytesToBytes(int64(4000)), metrics.Instances[*rdsInstanceWithLargeIOPS.DBInstanceIdentifier].StorageThroughput, "16 * IOPS")
 	assert.Equal(t, converter.MegaBytesToBytes(int64(4000)), metrics.Instances[*rdsInstanceWithHighIOPS.DBInstanceIdentifier].StorageThroughput, "Max is 4 GiB/s")
+}
+
+func TestStorageStriping(t *testing.T) {
+	// Limits per engine: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html
+	testCases := []struct {
+		engine             string
+		storageType        string
+		allocatedStorage   int32 // GiB
+		provisionedIOPS    int32
+		expectedIOPS       int64
+		expectedThroughput int64 // MiB/s
+	}{
+		{"postgres", "gp2", 333, 0, 999, 128},
+		{"postgres", "gp2", 334, 0, 1002, 250},
+		{"postgres", "gp2", 399, 0, 1197, 250},
+		{"postgres", "gp2", 400, 0, 1200, 512},
+		{"postgres", "gp2", 1335, 0, 4005, 512},
+		{"postgres", "gp2", 1336, 0, 4008, 1000},
+		{"postgres", "gp2", 21333, 0, 63999, 1000},
+		{"postgres", "gp2", 21334, 0, 64000, 1000},
+		{"postgres", "gp2", 65536, 0, 64000, 1000},
+		{"mysql", "gp2", 399, 0, 1197, 250},
+		{"mysql", "gp2", 400, 0, 1200, 512},
+		{"mariadb", "gp2", 399, 0, 1197, 250},
+		{"mariadb", "gp2", 400, 0, 1200, 512},
+		{"oracle-ee", "gp2", 199, 0, 597, 128},
+		{"oracle-ee", "gp2", 200, 0, 600, 512},
+		{"oracle-ee", "gp2", 1335, 0, 4005, 512},
+		{"oracle-ee", "gp2", 1336, 0, 4008, 1000},
+		{"oracle-ee", "gp2", 65536, 0, 64000, 1000},
+		{"sqlserver-se", "gp2", 333, 0, 999, 128},
+		{"sqlserver-se", "gp2", 334, 0, 1002, 250},
+		{"sqlserver-se", "gp2", 400, 0, 1200, 250},
+		{"sqlserver-se", "gp2", 5333, 0, 15999, 250},
+		{"sqlserver-se", "gp2", 5334, 0, 16000, 250},
+		{"sqlserver-se", "gp2", 16384, 0, 16000, 250},
+		{"postgres", "io1", 399, 19950, 19950, 500},
+		{"postgres", "io1", 400, 1000, 1000, 250},
+		{"postgres", "io1", 400, 2000, 2000, 500},
+		{"postgres", "io1", 400, 4000, 4000, 1000},
+		{"postgres", "io1", 400, 7999, 7999, 1999},
+		{"postgres", "io1", 400, 8000, 8000, 2000},
+		{"postgres", "io1", 400, 20000, 20000, 2000},
+		{"postgres", "io1", 2560, 128000, 128000, 2000},
+		{"postgres", "io1", 3840, 192000, 192000, 3000},
+		{"postgres", "io1", 5120, 255999, 255999, 3999},
+		{"postgres", "io1", 5120, 256000, 256000, 4000},
+		{"mysql", "io1", 399, 8000, 8000, 500},
+		{"mysql", "io1", 400, 8000, 8000, 2000},
+		{"mariadb", "io1", 399, 8000, 8000, 500},
+		{"mariadb", "io1", 400, 8000, 8000, 2000},
+		{"db2-se", "io1", 399, 8000, 8000, 500},
+		{"db2-se", "io1", 400, 8000, 8000, 2000},
+		{"oracle-ee", "io1", 199, 8000, 8000, 500},
+		{"oracle-ee", "io1", 200, 8000, 8000, 2000},
+		{"oracle-ee", "io1", 5120, 256000, 256000, 4000},
+		{"sqlserver-se", "io1", 400, 8000, 8000, 500},
+		{"sqlserver-se", "io1", 16384, 64000, 64000, 1000},
+		{"postgres", "gp3", 399, 3000, 3000, 125},
+		{"postgres", "gp3", 400, 12000, 12000, 125},
+		{"postgres", "io2", 399, 8000, 8000, 2048},
+		{"postgres", "io2", 400, 8000, 8000, 2048},
+	}
+
+	for _, tc := range testCases {
+		t.Run(fmt.Sprintf("%s_%s_%dGiB_%dIOPS", tc.engine, tc.storageType, tc.allocatedStorage, tc.expectedIOPS), func(t *testing.T) {
+			rdsInstance := mock.NewRdsInstance()
+			rdsInstance.Engine = aws.String(tc.engine)
+			rdsInstance.StorageType = aws.String(tc.storageType)
+			rdsInstance.AllocatedStorage = aws.Int32(tc.allocatedStorage)
+			rdsInstance.Iops = aws.Int32(tc.provisionedIOPS)
+			rdsInstance.StorageThroughput = aws.Int32(125)
+
+			ctx := context.TODO()
+			client := mock.NewRDSClient().WithDBInstances(*rdsInstance)
+			fetcher := rds.NewFetcher(ctx, client, nil, slog.Logger{}, rds.Configuration{})
+			metrics, err := fetcher.GetInstancesMetrics()
+
+			require.NoError(t, err, "GetInstancesMetrics must succeed")
+			assert.Equal(t, tc.expectedIOPS, metrics.Instances[*rdsInstance.DBInstanceIdentifier].MaxIops, "Max IOPS mismatch")
+			assert.Equal(t, converter.MegaBytesToBytes(tc.expectedThroughput), metrics.Instances[*rdsInstance.DBInstanceIdentifier].StorageThroughput, "Storage throughput mismatch")
+		})
+	}
 }
 
 func TestLogSize(t *testing.T) {
