@@ -207,6 +207,10 @@ const (
 	UnscheduledPendingMaintenanceOperation      string  = "pending"
 	AutoAppliedPendingMaintenanceOperation      string  = "auto-applied"
 	ForcedPendingMaintenanceOperation           string  = "forced"
+	singleStorageVolume                         int64   = 1
+	stripedStorageVolumes                       int64   = 4
+	defaultStripingThreshold                    int64   = 400 // GiB
+	oracleStripingThreshold                     int64   = 200 // GiB
 	gp2IOPSMin                                  int64   = 100
 	gp2IOPSMax                                  int64   = 16000
 	gp2IOPSPerGB                                int64   = 3
@@ -644,7 +648,7 @@ func (r *RDSFetcher) computeInstanceMetrics(ctx context.Context, dbInstance aws_
 		throughput = int64(*dbInstance.StorageThroughput)
 	}
 
-	iops, storageThroughput := getStorageMetrics(*dbInstance.StorageType, int64(*dbInstance.AllocatedStorage), iops, throughput)
+	iops, storageThroughput := getStorageMetrics(*dbInstance.Engine, *dbInstance.StorageType, int64(*dbInstance.AllocatedStorage), iops, throughput)
 
 	var maxAllocatedStorage int64 = 0
 	if dbInstance.MaxAllocatedStorage != nil {

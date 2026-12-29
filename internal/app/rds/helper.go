@@ -38,11 +38,34 @@ func GetDBInstanceStatusCode(status string) int {
 	return instanceStatus
 }
 
+// getStorageVolumes returns the number of EBS volumes AWS RDS stripes the storage across
+func getStorageVolumes(engine string, allocatedStorage int64) int64 {
+	// Striping depends on the engine and the allocated storage
+	// https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html
+	stripingThreshold := defaultStripingThreshold
+
+	switch {
+	case strings.Contains(engine, "sqlserver"):
+		return singleStorageVolume
+	case strings.Contains(engine, "oracle"):
+		stripingThreshold = oracleStripingThreshold
+	}
+
+	if allocatedStorage >= stripingThreshold {
+		return stripedStorageVolumes
+	}
+
+	return singleStorageVolume
+}
+
 // getStorageMetrics returns storage metrics following AWS rules
-func getStorageMetrics(storageType string, allocatedStorage int64, rawIops int64, rawStorageThroughput int64) (int64, int64) {
+func getStorageMetrics(engine string, storageType string, allocatedStorage int64, rawIops int64, rawStorageThroughput int64) (int64, int64) {
 	// IOPS and throughput depends of the RDS storage class type and the allocated storage
 	// https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html
 	var iops, storageThroughput int64
+
+	// EBS limits below are per volume, a striped storage gets them once per volume
+	volumes := getStorageVolumes(engine, allocatedStorage)
 
 	switch storageType {
 	case "gp2":
@@ -53,7 +76,7 @@ func getStorageMetrics(storageType string, allocatedStorage int64, rawIops int64
 			- Volumes 5,334 GiB and larger are provisioned with 16,000 IOPS.
 			https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/general-purpose.html#EBSVolumeTypes_gp2
 		*/
-		iops = ThresholdValue(gp2IOPSMin, allocatedStorage*gp2IOPSPerGB, gp2IOPSMax)
+		iops = ThresholdValue(gp2IOPSMin, allocatedStorage*gp2IOPSPerGB, gp2IOPSMax*volumes)
 
 		/*
 			Throughput performance is provisioned as follows:
@@ -62,10 +85,10 @@ func getStorageMetrics(storageType string, allocatedStorage int64, rawIops int64
 			- Volumes that are 334 GiB and larger deliver 250 MiB/s.
 			https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/general-purpose.html#EBSVolumeTypes_gp2
 		*/
-		if allocatedStorage >= gp2StorageThroughputVolumeThreshold {
-			storageThroughput = gp2StorageThroughputLargeVolume
+		if allocatedStorage >= gp2StorageThroughputVolumeThreshold*volumes {
+			storageThroughput = gp2StorageThroughputLargeVolume * volumes
 		} else {
-			storageThroughput = gp2StorageThroughputSmallVolume
+			storageThroughput = gp2StorageThroughputSmallVolume * volumes
 		}
 	case "gp3":
 		// iops and storageThroughput are returned by AWS RDS API for GP3 class type
@@ -79,12 +102,12 @@ func getStorageMetrics(storageType string, allocatedStorage int64, rawIops int64
 			https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/provisioned-iops.html#EBSVolumeTypes_piops
 		*/
 		switch {
-		case iops >= io1HighIOPSThroughputThreshold:
-			storageThroughput = io1HighIOPSThroughputValue
-		case iops >= io1LargeIOPSThroughputThreshold:
+		case iops >= io1HighIOPSThroughputThreshold*volumes:
+			storageThroughput = io1HighIOPSThroughputValue * volumes
+		case iops >= io1LargeIOPSThroughputThreshold*volumes:
 			storageThroughput = converter.KiloByteToMegaBytes(iops * io1LargeIOPSThroughputValue)
-		case iops >= io1MediumIOPSThroughputThreshold:
-			storageThroughput = io1MediumIOPSThroughputValue
+		case iops >= io1MediumIOPSThroughputThreshold*volumes:
+			storageThroughput = io1MediumIOPSThroughputValue * volumes
 		default:
 			storageThroughput = converter.KiloByteToMegaBytes(iops * io1DefaultIOPSThroughputValue)
 		}
